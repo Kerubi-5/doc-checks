@@ -3,9 +3,15 @@
 One Markdown checker shared by many repositories, so each one checks its docs
 the same way instead of keeping its own copy. It finds broken links and
 anchors, links that break when a heading is reworded, plain-text section
-references that point nowhere, and sentences repeated across files. With
-`--themes` it lists paragraphs in different files that say similar things.
-`python3 check-links.py --help` explains each finding and how to fix it.
+references that point nowhere, sentences repeated across files, and glossary
+terms defined twice. It warns about paragraphs that are nearly the same. With
+`--themes` it lists paragraphs in different files that say similar things,
+and `--vale` writes word lists for [Vale](https://vale.sh) from the glossaries.
+A repository that checks links with [lychee](https://lychee.cli.rs) can set
+`"links": "lychee"` to leave missing files and anchors to lychee; this checker
+still reports the rest.
+`python3 check-links.py --help` explains each finding, each setting, and how
+to fix what it reports.
 
 ## Add it to a repository <a id="adopt"></a>
 
@@ -32,8 +38,12 @@ references that point nowhere, and sentences repeated across files. With
    python3 -I ~/Code/doc-checks/check-links.py
    ```
 
+   A repository without GitHub Actions runs this same command in its own
+   check script instead of step 1.
+
 Fix what it finds, then remove any older link or repeated-text checks the
-repository had, so only one checker remains.
+repository had, so only one checker remains. Keep a repository's own check
+only for what this one can't read, such as wiki-style `[[links]]`.
 
 ## Global and local terms <a id="global-and-local-terms"></a>
 
