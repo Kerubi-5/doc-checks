@@ -36,6 +36,7 @@ separated by ` / `), and its meaning in plain words.
 | <a id="single-writer"></a>Single writer | Only one automatic process may change a given system, so changes never collide. |
 | <a id="dry"></a>DRY | "Don't repeat yourself": each fact, rule or piece of logic has exactly one home, and everything else links to it. |
 | <a id="yagni"></a>YAGNI | "You aren't gonna need it": build only what today's need requires. |
+| <a id="native-first"></a>Native first | Use what the operating system, the language or an already-installed tool provides before building your own. |
 | <a id="monkey-patching"></a>Monkey patching | Changing how installed code behaves while it runs, or editing a dependency's files directly, instead of using a supported option. |
 | <a id="idempotent"></a>Idempotent | Safe to run again: repeating it adds no extra effect. |
 | <a id="preview"></a>Preview / dry-run | A run that shows what it would do and changes nothing. |
@@ -44,6 +45,8 @@ separated by ` / `), and its meaning in plain words.
 | <a id="cli"></a>CLI / PATH | A CLI is a program you run by typing a command. PATH is the list of folders where the computer looks for those programs. |
 | <a id="formats"></a>JSON / TOML / YAML / frontmatter | Text formats for settings. Frontmatter is a settings block at the top of a Markdown file, between `---` lines. |
 | <a id="symlink"></a>Symlink | A file-system shortcut that points to a real file or folder. |
+| <a id="vale"></a>Vale | A wording checker for text files: it flags spellings and phrases that a style guide rejects. |
+| <a id="lychee"></a>lychee | A link checker: it finds links and `#anchors` that point nowhere, in files and on web pages. |
 
 ## Git and GitHub <a id="git-and-github"></a>
 
