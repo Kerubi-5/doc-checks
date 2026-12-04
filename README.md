@@ -32,6 +32,17 @@ to fix what it reports.
    {"skip": ["dist", "docs/archive"]}
    ```
 
+   To let docs link to comments in code, and check the links code comments
+   make, add `"code"` with the folders to read. A comment
+   `# doc-anchor: retry-policy` in `scripts/sync.py` becomes the target of
+   `[retry policy](scripts/sync.py#retry-policy)`, and
+   `# doc-ref: docs/setup.md#install` is checked like a link. The syntax,
+   file types and lychee notes are under "code" in `--help`.
+
+   ```json
+   {"skip": ["dist"], "code": ["scripts"]}
+   ```
+
 3. Run it locally from the repository root with a clone of this repository:
 
    ```bash

@@ -365,6 +365,175 @@ class CheckLinksTests(unittest.TestCase):
                 checker.vale(str(root / "repo"), ".vale/styles", shared=str(shared))
             self.assertIn("swap: {}\n", (styles / "Glossary/Substitutions.yml").read_text())
 
+    # Each comment style: (file, an anchor comment, a doc-ref comment, a string holding a marker).
+    STYLES = {
+        "a.py": ("# doc-anchor: here\n", "x = 1  # doc-ref: guide.md#setup\n", 's = "# doc-anchor: fake"\n'),
+        "a.sh": ("# doc-anchor: here\n", "echo hi # doc-ref: guide.md#setup\n", "echo '# doc-anchor: fake' a#b\n"),
+        "a.yml": ("# doc-anchor: here\n", "key: v # doc-ref: guide.md#setup\n", "url: 'x # doc-anchor: fake'\n"),
+        "a.yaml": ("# doc-anchor: here\n", "- v # doc-ref: guide.md#setup.\n", 'k: "# doc-anchor: fake"\n'),
+        "a.toml": ("# doc-anchor: here\n", "k = 1 # doc-ref: guide.md#setup\n", "s = '''\n# doc-anchor: fake\n'''\n"),
+        "a.js": ("// doc-anchor: here\n", "f(); /* doc-ref: guide.md#setup */\n", "s = `\n// doc-anchor: fake`;\n"),
+        "a.ts": ("/**\n * doc-anchor: here\n */\n", "// doc-ref: guide.md#setup\n", "s = '// doc-anchor: fake';\n"),
+        "a.tsx": ("{/* doc-anchor: here */}\n", "// doc-ref: guide.md#setup\n", 's = "/* doc-anchor: fake */";\n'),
+    }
+    GUIDE = '## Setup <a id="setup"></a>\n## Plain heading\n'
+
+    def code_repo(self, root, settings='{"code": ["src"]}'):
+        if settings is not None:
+            (root / ".check-links.json").write_text(settings)
+        write(root, "guide.md", text=self.GUIDE)
+        for name, (anchor, ref, string) in self.STYLES.items():
+            write(root, "src/" + name, text=anchor + ref + string)
+
+    def test_code_anchors_and_refs_in_each_comment_style(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            self.code_repo(root)
+            links = " ".join(f"[{n}](src/{n}#here)" for n in self.STYLES)
+            write(root, "README.md", text=links + "\n")
+            self.assertEqual(self.check(root), (0, "2 files checked, 8 code files checked, 0 findings, 0 warnings\n"))
+            fakes = " ".join(f"[{n}](src/{n}#fake)" for n in self.STYLES)
+            write(root, "README.md", text=fakes + "\n")
+            status, output = self.check(root)
+            self.assertEqual(status, 1)
+            self.assertEqual(output.splitlines()[:-1],
+                             [f"LINK README.md: src/{n}#fake (missing anchor)" for n in self.STYLES])
+
+    def test_broken_code_links_anchors_and_refs_are_findings(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / ".check-links.json").write_text('{"code": ["tool.py", "scripts/*.sh"]}')
+            write(root, "guide.md", text=self.GUIDE)
+            write(root, "tool.py", text=(
+                "# doc-anchor: retry\n# doc-anchor: retry\n# doc-anchor: Bad_Id\n"
+                "# doc-ref: gone.md\n# doc-ref: guide.md#nope\n# doc-ref: guide.md#plain-heading\n"
+                "# doc-ref: guide.md#setup\n# doc-ref: scripts/run.sh#go\n# doc-ref: scripts/run.sh#stop\n"))
+            write(root, "scripts/run.sh", text="#!/bin/sh\n# doc-anchor: go\n")
+            write(root, "README.md", text="[a](missing.py#x) [b](tool.py#nope) [c](tool.py#L12) [d](tool.py#retry)\n")
+            status, output = self.check(root)
+            self.assertEqual(status, 1)
+            self.assertEqual(output.splitlines(), [
+                "LINK README.md: missing.py#x (missing file)",
+                "LINK README.md: tool.py#nope (missing anchor)",
+                "LINK README.md: tool.py#L12 (missing anchor)",
+                'ANCHOR tool.py:2: "retry" is already an anchor on line 1',
+                'ANCHOR tool.py:3: "Bad_Id" is not a valid anchor id; use a-z, 0-9 and -',
+                "LINK tool.py:4: gone.md (missing file)",
+                "LINK tool.py:5: guide.md#nope (missing anchor)",
+                "UNSTABLE tool.py:6: guide.md#plain-heading (heading has no <a id>)",
+                "LINK tool.py:9: scripts/run.sh#stop (missing anchor)",
+                "2 files checked, 2 code files checked, 9 findings, 0 warnings"])
+
+    def test_without_the_code_setting_nothing_changes(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            self.code_repo(root, settings=None)
+            write(root, "src/bad.py", text="# doc-ref: gone.md\n# doc-anchor: x\n# doc-anchor: x\n")
+            write(root, "README.md", text="[a](src/a.py#nope) [b](src/a.py#fake)\n")
+            self.assertEqual(self.check(root), (0, "2 files checked, 0 findings, 0 warnings\n"))
+            result = self.run_cli(folder)
+            self.assertEqual((result.returncode, result.stdout), (0, "2 files checked, 0 findings, 0 warnings\n"))
+
+    def test_skipped_and_hidden_code_folders(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / ".check-links.json").write_text(
+                '{"code": ["./src/", ".github/workflows", "*/.cfg/*.yml", "*.py"], "skip": ["vendor", "src/old"]}')
+            write(root, "README.md", text="[v](src/vendor/x.py#nope) [o](other.ts#L3)\n")
+            write(root, "other.ts", text="let a = 1;\n")
+            write(root, "src/keep.py", text="x = 1\n")
+            for name in ("src/vendor/x.py", "src/old/y.py", ".github/workflows/ci.yml", ".hidden/z.py",
+                         "tools/.cfg/a.yml"):
+                write(root, name, text="# doc-ref: gone.md\n")
+            status, output = self.check(root)
+            self.assertEqual(output.splitlines(), [  # code anchors are checked only in the files code names
+                "LINK .github/workflows/ci.yml:1: gone.md (missing file)",
+                "LINK tools/.cfg/a.yml:1: gone.md (missing file)",
+                "1 files checked, 3 code files checked, 2 findings, 0 warnings"])
+
+    def test_code_entries_that_match_nothing_are_findings(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / ".check-links.json").write_text('{"code": ["./src/*.ts", "lib/*.rs"]}')
+            write(root, "src/a.ts", text="// doc-ref: gone.md\n")
+            self.assertEqual(self.check(root)[1].splitlines(), [
+                'LINK .check-links.json: code entry "lib/*.rs" (matches no code files)',
+                "LINK src/a.ts:1: gone.md (missing file)",
+                "0 files checked, 1 code files checked, 2 findings, 0 warnings"])
+
+    def test_doc_refs_stay_inside_the_repository_and_need_a_file_for_a_fragment(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            write(root, "outside.md", text="## Out\n")
+            (root / "repo" / ".check-links.json").parent.mkdir()
+            (root / "repo" / ".check-links.json").write_text('{"code": ["a.py"]}')
+            write(root, "repo/docs/x.md", text="text\n")
+            write(root, "repo/a.py", text="# doc-ref: docs#x\n# doc-ref: ../outside.md#nope\n# doc-ref: /etc/hosts\n"
+                                          "# doc-ref: docs\n")
+            self.assertEqual(self.check(root / "repo")[1].splitlines(), [
+                "LINK a.py:1: docs#x (fragment on a folder)",
+                "LINK a.py:2: ../outside.md#nope (outside the repository)",
+                "LINK a.py:3: /etc/hosts (outside the repository)",
+                "1 files checked, 1 code files checked, 3 findings, 0 warnings"])
+
+    def test_yaml_block_scalars_are_strings(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / ".check-links.json").write_text('{"code": ["ci.yml"]}')
+            write(root, "ci.yml", text=(
+                "steps:\n  - run: |  # doc-anchor: real\n      echo hi # doc-anchor: fake\n\n      echo two\n"
+                "    name: x # doc-anchor: after\n  - >-\n    folded # doc-anchor: fake2\n"))
+            write(root, "README.md", text="[a](ci.yml#real) [b](ci.yml#after) [c](ci.yml#fake) [d](ci.yml#fake2)\n")
+            self.assertEqual(self.check(root)[1].splitlines()[:-1], [
+                "LINK README.md: ci.yml#fake (missing anchor)", "LINK README.md: ci.yml#fake2 (missing anchor)"])
+
+    def test_lychee_mode_still_checks_code_anchors_and_refs(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / ".check-links.json").write_text('{"code": ["tool.py"], "links": "lychee"}')
+            write(root, "tool.py", text="# doc-anchor: here\n# doc-ref: gone.md\n# doc-ref: README.md#nope\n")
+            write(root, "README.md", text="[a](gone.py#x) [b](tool.py#nope) [c](tool.py#here) [d](README.md#nope)\n")
+            self.assertEqual(self.check(root)[1].splitlines(), [
+                "LINK README.md: tool.py#nope (missing anchor)",  # lychee passes any #fragment on a code file
+                "LINK tool.py:2: gone.md (missing file)",  # lychee never reads code comments
+                "LINK tool.py:3: README.md#nope (missing anchor)",
+                "1 files checked, 1 code files checked, 3 findings, 0 warnings"])
+
+    def test_bad_code_setting_is_refused(self):
+        with tempfile.TemporaryDirectory() as folder:
+            (Path(folder) / ".check-links.json").write_text('{"code": "src"}')
+            with self.assertRaises(SystemExit):
+                self.check(Path(folder))
+
+    def test_show_prints_one_anchored_comment_block(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            write(root, "repo/tool.py", text=(
+                "import os\n\n# Retries back off twice.\n# doc-anchor: retry\n# Then give up.\nx = 1  # after\n"
+                "y = 2  # doc-anchor: inline\n"))
+            write(root, "repo/web.ts", text="/*\n * doc-anchor: block\n */\nlet a = 1;\n")
+            write(root, "secret.py", text="# doc-anchor: retry\n")
+            result = self.run_cli("--show", "tool.py#retry", str(root / "repo"))
+            self.assertEqual((result.returncode, result.stdout),
+                             (0, "tool.py:3\n# Retries back off twice.\n# doc-anchor: retry\n# Then give up.\n"))
+            result = self.run_cli("--show", "tool.py#inline", str(root / "repo"))
+            self.assertEqual(result.stdout, "tool.py:7\ny = 2  # doc-anchor: inline\n")
+            result = self.run_cli("--show", "web.ts#block", str(root / "repo"))
+            self.assertEqual(result.stdout, "web.ts:1\n/*\n * doc-anchor: block\n */\n")
+            result = self.run_cli("--show", "tool.py#nope", str(root / "repo"))
+            self.assertEqual((result.returncode, result.stdout), (1, 'tool.py has no doc-anchor "nope".\n'))
+            result = self.run_cli("--show", "../secret.py#retry", str(root / "repo"))
+            self.assertEqual((result.returncode, result.stderr), (1, ""))
+            self.assertIn("outside the repository", result.stdout)
+            (root / "repo" / "link.py").symlink_to(root / "secret.py")
+            result = self.run_cli("--show", "link.py#retry", str(root / "repo"))
+            self.assertEqual(result.returncode, 1)
+            self.assertIn("outside the repository", result.stdout)
+            # Only \n ends a line: a form feed or U+2028 earlier must not shift what is printed.
+            (root / "repo" / "odd.py").write_text("x = 1  # \f \n# doc-anchor: z\n# more\n", encoding="utf-8")
+            result = self.run_cli("--show", "odd.py#z", str(root / "repo"))
+            self.assertEqual(result.stdout, "odd.py:2\n# doc-anchor: z\n# more\n")
+
 
 if __name__ == "__main__":
     unittest.main()
