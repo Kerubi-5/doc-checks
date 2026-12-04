@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Check a repository's Markdown for broken interlinking and repeated text.
 
-Run from anywhere: python3 -I check-links.py [--themes] [--skip NAME]... [repository root]
+Run from anywhere: python3 -I check-links.py [--themes | --show PATH#ID] [--skip NAME]... [repository root]
 The root defaults to the current folder. Exit 1 with one line per finding, 0
 when clean. Reads only.
 
@@ -30,7 +30,8 @@ An optional .check-links.json at the root holds the repository's settings:
    "glossary": "docs/terms.md",
    "generated": ["CLAUDE.md", "AGENTS.md"],
    "similar_ok": [{"files": ["a.md", "b.md"], "reason": "each is read alone"}],
-   "links": "lychee"}
+   "links": "lychee",
+   "code": ["scripts", "src/*.ts", ".github/workflows"]}
 
 skip adds to the --skip options. aliases are path prefixes that mean the root
 in plain-text references. refs names documents that prose cites by a short
@@ -41,7 +42,30 @@ tool from one source: their links are checked, but they never count as
 duplicates of each other. similar_ok silences the NEAR warning and the
 --themes listing for one pair of files and needs a reason; it never excuses a
 DUP. generated alone never hides a pair of a generated and a written file. links set to "lychee" leaves missing local files and
-anchors to lychee; the checker still reports the rest.
+anchors to lychee; the checker still reports the rest, code anchors included.
+
+code lists the folders, files or globs (from the root; * also crosses folders,
+so src/*.ts covers every .ts file under src) whose code comments are checked.
+Without it no code is read. The rules for live documents apply, except that a
+hidden folder an entry names is walked, after a wildcard too. An entry that
+matches no code file is a LINK finding. Comments are # in .py, .sh, .yml,
+.yaml and .toml files, and // or /* */ in .js, .ts and .tsx files; a marker
+inside a string, or inside a YAML | or > block, doesn't count. Shell heredocs
+are not understood: a quote inside one can hide the markers after it. In a
+comment:
+
+  # doc-anchor: retry-policy      (a-z, 0-9 and -, once per file)
+  # doc-ref: docs/setup.md#install
+
+doc-anchor gives Markdown a target, [retry policy](scripts/sync.py#retry-policy),
+that survives edits. Fragments are checked only in the code files code names,
+where a line-number fragment such as #L12 is a missing anchor. doc-ref points
+from code at a file inside the repository, path from the root, and optionally
+at one of its headings, <a id>s or doc-anchors; the word after "doc-ref:" is
+always read as that path. lychee accepts any #fragment on a
+code file and never reads comments, so with links set to "lychee" code anchors
+and doc-refs are still checked here; only missing files a Markdown link names
+are left to lychee.
 
 --define TERM prints, instead of the checks, every row in the repository's
 glossary and then the global glossary (glossary.md next to this script) whose
@@ -54,13 +78,21 @@ substitution rule (wording a row rejects with <!-- reject: a, b -->, replaced
 by the row's first term). The rule sets vocab: false, so no vocabulary entry
 can excuse rejected wording.
 
-For each live document it reports:
+--show PATH#ID prints, instead of the checks, the comment block in this
+repository's PATH that holds doc-anchor ID (comments alone on consecutive
+lines are one block), so the comment can be read without the whole file. It
+exits 1 when there is none, and reads nothing outside the repository.
+
+For each live document, and each code file the code setting names, it reports:
 
 - LINK: a relative link whose file is missing, or whose #fragment matches no
-  heading and no <a id> in the target.
+  heading, <a id> or doc-anchor in the target. A doc-ref that does the same
+  is reported as file:line.
 - UNSTABLE: a #fragment that resolves only through a heading's generated id.
   Give the heading an explicit id, `## Title <a id="title"></a>`, so the
   heading can be reworded without breaking links.
+- ANCHOR: a doc-anchor whose id another doc-anchor in the same file already
+  uses, or that isn't made of a-z, 0-9 and -.
 - REF: a plain-text section reference that names no heading or bold label
   in its target: `` `file.md`, "Section" ``, (Name, "Section") for a name in
   refs, or "Section" below/above in the same file. Paths outside the
@@ -78,6 +110,7 @@ read both places, not proof that they say the same thing.
 """
 import argparse
 import collections
+import fnmatch
 import json
 import os
 from pathlib import Path
@@ -96,6 +129,44 @@ REJECT = re.compile(r"<!--\s*reject:\s*(.*?)\s*-->")
 CONFIG = ".check-links.json"
 GLOBAL = str(Path(__file__).resolve().with_name("glossary.md"))
 GLOBAL_URL = "https://github.com/Kerubi-5/doc-checks/blob/main/glossary.md"
+
+BLOCK_SCALAR = re.compile(r"^(\s*(?:-\s+)*)([^\s#'\"-][^#]*?:\s+)?[|>][-+0-9]*\s*(?:#.*)?$")
+
+
+def yaml_text_only(text):
+    """Blank the bodies of YAML block scalars (key: | or >), which are text, not comments; lines are kept."""
+    lines, parent = text.split("\n"), None
+    for number, line in enumerate(lines):
+        indent = len(line) - len(line.lstrip(" "))
+        if parent is not None and (not line.strip() or indent > parent):
+            lines[number] = ""
+            continue
+        parent = None
+        m = BLOCK_SCALAR.match(line)
+        if m:  # the body sits deeper than its key, or than the dash of a bare "- |" item
+            parent = len(m[1]) if m[2] else len(m[1].rstrip()) - 1
+    return "\n".join(lines)
+
+
+# How each code file type writes comments and strings, so markers in strings never count.
+# line: the line-comment leader; block: (open, close) or None; strings: (open, close, backslash
+# escapes, may span lines), longer openers first; hash_after: characters that must precede the
+# leader (None: any); quote_after: characters that must precede a quote (None: any); text_only:
+# blanks other text that holds no comments (None: nothing). Shell heredocs are not understood.
+Syntax = collections.namedtuple("Syntax", "line block strings hash_after quote_after text_only")
+PYTHON = Syntax("#", None, (('"""', '"""', True, True), ("'''", "'''", True, True),
+                            ('"', '"', True, False), ("'", "'", True, False)), None, None, None)
+SHELL = Syntax("#", None, (('"', '"', True, True), ("'", "'", False, True)), " \t\n;", None, None)
+YAML = Syntax("#", None, (('"', '"', True, True), ("'", "'", False, True)), " \t\n", " \t\n:[{,-",
+              yaml_text_only)
+TOML = Syntax("#", None, (('"""', '"""', True, True), ("'''", "'''", False, True),
+                          ('"', '"', True, False), ("'", "'", False, False)), None, None, None)
+SCRIPT = Syntax("//", ("/*", "*/"), (('"', '"', True, False), ("'", "'", True, False), ("`", "`", True, True)),
+                None, None, None)
+COMMENTS = {".py": PYTHON, ".sh": SHELL, ".yml": YAML, ".yaml": YAML, ".toml": TOML,
+            ".js": SCRIPT, ".ts": SCRIPT, ".tsx": SCRIPT}
+MARKER = re.compile(r"(?<![\w-])doc-(anchor|ref):[ \t]*(\S*)")
+ANCHOR_ID = re.compile(r"[a-z0-9-]+")
 
 
 def inside(root, path):
@@ -116,7 +187,10 @@ def settings(root, skip=()):
     for entry in found.get("similar_ok", []):
         if len(entry.get("files", [])) != 2 or not entry.get("reason", "").strip():
             sys.exit(f"{CONFIG}: each similar_ok entry needs two files and a reason: {entry}")
-    return {"skip": [*found.get("skip", []), *skip], "aliases": found.get("aliases", []),
+    code = found.get("code")
+    if code is not None and not (isinstance(code, list) and all(isinstance(c, str) and c.strip() for c in code)):
+        sys.exit(f"{CONFIG}: code must be a list of folders, files or globs: {code}")
+    return {"skip": [*found.get("skip", []), *skip], "aliases": found.get("aliases", []), "code": code,
             "refs": found.get("refs", {}), "glossary": glossary and os.path.join(root, glossary),
             "generated": {os.path.normpath(g) for g in found.get("generated", [])},
             "lychee": found.get("links") == "lychee",
@@ -193,18 +267,24 @@ def git_files(root):
     return {unicodedata.normalize("NFC", os.fsdecode(p)) for p in listed.split(b"\0") if p}
 
 
-def live_files(root, skip=()):
+def live_files(root, skip=(), keep=lambda name: name.endswith(".md"), reach=()):
+    """Files keep accepts under root, minus what the live-document rules leave out.
+
+    reach holds name patterns for hidden folders that are walked anyway."""
     root = os.path.abspath(root)
     allowed = git_files(root)
     paths = {os.path.normpath(s) for s in skip}
     for folder, directories, names in os.walk(root):
         rel = os.path.relpath(folder, root)
-        directories[:] = [name for name in directories
-                          if not name.startswith(".") and name != "node_modules" and name not in skip
-                          and os.path.normpath(os.path.join(rel, name)) not in paths]
+
+        def walked(name):
+            reached = any(fnmatch.fnmatchcase(name, r) for r in reach)
+            return ((reached or not name.startswith(".")) and name != "node_modules" and name not in skip
+                    and os.path.normpath(os.path.join(rel, name)) not in paths)
+        directories[:] = [name for name in directories if walked(name)]
         for name in names:
             path = os.path.join(folder, name)
-            if (name.endswith(".md") and os.path.normpath(os.path.join(rel, name)) not in paths
+            if (keep(name) and os.path.normpath(os.path.join(rel, name)) not in paths
                     and not os.path.islink(path)
                     and (allowed is None
                          or unicodedata.normalize("NFC", os.path.relpath(path, root)) in allowed)):
@@ -267,6 +347,151 @@ def anchors(text):
     explicit = set(EXPLICIT_ID.findall(visible(text, omit_inline=True)))
     generated = {heading_id(h) for h in HEADING.findall(visible(text))}
     return explicit, generated
+
+
+def comments(text, syntax):
+    """(first line, body, alone on its line, kind) for each comment in code; string literals skipped."""
+    if syntax.text_only:
+        text = syntax.text_only(text)
+    found, i, line, n = [], 0, 1, len(text)
+
+    def alone(at):
+        return not text[text.rfind("\n", 0, at) + 1:at].strip()
+    while i < n:
+        if text[i] == "\n":
+            line, i = line + 1, i + 1
+            continue
+        if syntax.block and text.startswith(syntax.block[0], i):
+            start = i + len(syntax.block[0])
+            end = text.find(syntax.block[1], start)
+            end = n if end < 0 else end
+            found.append((line, text[start:end], alone(i), "block"))
+            line += text.count("\n", i, end)
+            i = end + len(syntax.block[1])
+            continue
+        if text.startswith(syntax.line, i) and (syntax.hash_after is None or i == 0
+                                                or text[i - 1] in syntax.hash_after):
+            end = text.find("\n", i)
+            end = n if end < 0 else end
+            found.append((line, text[i + len(syntax.line):end], alone(i), "line"))
+            i = end
+            continue
+        for opener, closer, escapes, spans in syntax.strings:
+            if text.startswith(opener, i) and (syntax.quote_after is None or i == 0
+                                               or text[i - 1] in syntax.quote_after):
+                j = i + len(opener)
+                while j < n:
+                    if escapes and text[j] == "\\":
+                        j += 2
+                    elif text.startswith(closer, j):
+                        j += len(closer)
+                        break
+                    elif text[j] == "\n" and not spans:
+                        break  # an unclosed one-line string ends with its line
+                    else:
+                        j += 1
+                j = min(j, n)
+                line += text.count("\n", i, j)
+                i = j
+                break
+        else:
+            i += 1
+    return found
+
+
+def comment_blocks(text, syntax):
+    """[first line, last line, joinable] per comment; comments alone on consecutive lines join into one block."""
+    blocks = []
+    for line, body, own, kind in comments(text, syntax):
+        joinable = kind == "line" and own
+        if joinable and blocks and blocks[-1][2] and blocks[-1][1] == line - 1:
+            blocks[-1][1] = line
+        else:
+            blocks.append([line, line + body.count("\n"), joinable])
+    return blocks
+
+
+def code_marks(text, syntax):
+    """Anchors {id: line}, ANCHOR problems [(line, message)] and doc-refs [(line, ref)] in code comments."""
+    found, problems, refs = {}, [], []
+    for line, body, _, _ in comments(text, syntax):
+        for m in MARKER.finditer(body):
+            at = line + body.count("\n", 0, m.start())
+            value = m[2].rstrip(".,;:)'\"`")
+            if m[1] == "ref":
+                if value:
+                    refs.append((at, value))
+            elif not ANCHOR_ID.fullmatch(value):
+                problems.append((at, f'"{value}" is not a valid anchor id; use a-z, 0-9 and -'))
+            elif value in found:
+                problems.append((at, f'"{value}" is already an anchor on line {found[value]}'))
+            else:
+                found[value] = at
+    return found, problems, refs
+
+
+def read_code(path):
+    """A code file's text and its anchors, problems and refs."""
+    text = Path(path).read_text(encoding="utf-8", errors="replace")
+    return text, code_marks(text, COMMENTS[os.path.splitext(path)[1]])
+
+
+def code_files(root, config):
+    """(code files the "code" setting names, under the live-document rules; entries naming none of them).
+
+    Both are empty without the setting."""
+    if config["code"] is None:
+        return [], []
+    entries = config["code"]
+    patterns = [os.path.normpath(e) for e in entries]  # "./src/" and "src" are the same entry
+    # A hidden folder is walked when an entry names it, even after a wildcard (*/.cfg/*.yml).
+    reach = {part for p in patterns for part in p.split(os.sep) if part.startswith(".") and part not in (".", "..")}
+
+    def matches(rel, pattern):
+        return (pattern == "." or rel == pattern or rel.startswith(pattern + os.sep)
+                or fnmatch.fnmatchcase(rel, pattern))
+    found = sorted(live_files(root, config["skip"], lambda name: os.path.splitext(name)[1] in COMMENTS, reach))
+    rels = [os.path.relpath(p, root) for p in found]
+    files = [p for p, rel in zip(found, rels) if any(matches(rel, pattern) for pattern in patterns)]
+    unmatched = [e for e, pattern in zip(entries, patterns) if not any(matches(rel, pattern) for rel in rels)]
+    return files, unmatched
+
+
+def fragment_status(target, fragment, texts, ids, scope):
+    """'ok', 'unstable' (only a heading's generated id matches) or 'missing' for #fragment in an existing file;
+    None when that file isn't checked for anchors. Code anchors are checked only in the code files in scope."""
+    if target.endswith(".md"):
+        if target not in ids:  # skipped files are link targets too
+            ids[target] = anchors(texts.get(target) or Path(target).read_text(encoding="utf-8"))
+        explicit, generated = ids[target]
+        return "ok" if fragment in explicit else "unstable" if fragment in generated else "missing"
+    if target in scope:
+        if target not in ids:
+            ids[target] = read_code(target)[1]
+        return "ok" if fragment in ids[target][0] else "missing"
+    return None
+
+
+def show(root, ref):
+    """Print the comment block holding the doc-anchor path#id names, from this repository only."""
+    root = os.path.abspath(root)
+    path, _, anchor = ref.partition("#")
+    target = os.path.join(root, path)
+    if not inside(root, target):
+        print(f"--show {path} is outside the repository")
+        return 1
+    syntax = COMMENTS.get(os.path.splitext(path)[1])
+    if not anchor or syntax is None or not os.path.isfile(target):
+        print(f"--show needs PATH#ID for an existing {', '.join(sorted(COMMENTS))} file: {ref}")
+        return 1
+    text, (found, _, _) = read_code(target)
+    if anchor not in found:
+        print(f'{path} has no doc-anchor "{anchor}".')
+        return 1
+    first, last, _ = next(b for b in comment_blocks(text, syntax) if b[0] <= found[anchor] <= b[1])
+    print(f"{path}:{first}")
+    print("\n".join(text.split("\n")[first - 1:last]))  # only \n ends a line, as comments() counts them
+    return 0
 
 
 def labels(text):
@@ -427,6 +652,8 @@ def main(root, skip=(), shared=GLOBAL):
     files = sorted(live_files(root, config["skip"]))
     texts = {f: Path(f).read_text(encoding="utf-8") for f in files}
     generated = {os.path.join(root, g) for g in config["generated"]}
+    code, unmatched = code_files(root, config)
+    scope = set(code)
     ids = {}
     names = {}
     findings = []
@@ -446,16 +673,13 @@ def main(root, skip=(), shared=GLOBAL):
                 if not (local and config["lychee"]):
                     findings.append(f"LINK {rel}: {link} (missing file)")
                 continue
-            if not fragment or not target.endswith(".md") or not os.path.isfile(target):
+            if not fragment or not os.path.isfile(target):
                 continue
-            if target not in ids:  # skipped files are link targets too
-                ids[target] = anchors(texts.get(target) or Path(target).read_text(encoding="utf-8"))
-            explicit, generated_ids = ids[target]
-            if fragment in explicit:
-                continue
-            if fragment in generated_ids:
+            status = fragment_status(target, fragment, texts, ids, scope)
+            if status == "unstable":
                 findings.append(f"UNSTABLE {rel}: {link} (heading has no <a id>)")
-            elif not (local and config["lychee"]):
+            # lychee accepts any #fragment on a code file, so code anchors are always checked here.
+            elif status == "missing" and not (local and config["lychee"] and target.endswith(".md")):
                 findings.append(f"LINK {rel}: {link} (missing anchor)")
         for target, section in references(f, text, root, config):
             if target not in names:
@@ -464,6 +688,27 @@ def main(root, skip=(), shared=GLOBAL):
                 findings.append(f'REF {rel}: "{section}" ({os.path.relpath(target, root)} has no such section)')
         for sentence in sentences(text):
             seen[sentence].add(f)
+    findings += [f'LINK {CONFIG}: code entry "{e}" (matches no code files)' for e in unmatched]
+    for f in code:
+        rel = os.path.relpath(f, root)
+        _, (_, problems, refs) = read_code(f)
+        found = [(line, f"ANCHOR {rel}:{line}: {message}") for line, message in problems]
+        for line, ref in refs:  # lychee never reads comments, so these are checked in every mode
+            path, _, fragment = ref.partition("#")
+            target = f if not path else os.path.normpath(os.path.join(root, path))
+            if not inside(root, target):
+                found.append((line, f"LINK {rel}:{line}: {ref} (outside the repository)"))
+            elif not os.path.exists(target):
+                found.append((line, f"LINK {rel}:{line}: {ref} (missing file)"))
+            elif fragment and not os.path.isfile(target):
+                found.append((line, f"LINK {rel}:{line}: {ref} (fragment on a folder)"))
+            elif fragment:
+                status = fragment_status(target, fragment, texts, ids, scope)
+                if status == "unstable":
+                    found.append((line, f"UNSTABLE {rel}:{line}: {ref} (heading has no <a id>)"))
+                elif status == "missing":
+                    found.append((line, f"LINK {rel}:{line}: {ref} (missing anchor)"))
+        findings += [message for _, message in sorted(found, key=lambda pair: pair[0])]
     for sentence, where in seen.items():
         # Generated copies of one source count as one place, so they never duplicate each other.
         if len({p if p not in generated else "generated" for p in where}) > 1:
@@ -478,7 +723,8 @@ def main(root, skip=(), shared=GLOBAL):
                         f" {score:.2f} [{', '.join(shared_words)}]")
     for line in findings + warnings:
         print(line)
-    print(f"{len(files)} files checked, {len(findings)} findings, {len(warnings)} warnings")
+    checked = f"{len(files)} files checked" + (f", {len(code)} code files checked" if config["code"] is not None else "")
+    print(f"{checked}, {len(findings)} findings, {len(warnings)} warnings")
     return 1 if findings else 0
 
 
@@ -487,9 +733,12 @@ if __name__ == "__main__":
     parser.add_argument("--themes", action="store_true")
     parser.add_argument("--define", metavar="TERM")
     parser.add_argument("--vale", metavar="DIR")
+    parser.add_argument("--show", metavar="PATH#ID")
     parser.add_argument("--skip", action="append", default=[], metavar="NAME")
     parser.add_argument("root", nargs="?", default=".")
     options = parser.parse_args()
+    if options.show:
+        sys.exit(show(options.root, options.show))
     if options.define:
         sys.exit(define(options.root, options.define, options.skip))
     if options.vale:
