@@ -21,9 +21,14 @@ review (uncapped) with its score, both files and lines, and the shared words.
 documents that no glossary row names: acronyms such as API (a plural s is
 ignored) and words with a capital inside, such as GitHub. A word inside a row's
 term counts as named, so "API token" names API. Inline code, fenced code, link
-targets, URLs and the glossaries themselves are not read. Most-used first, up
-to 40, each with its count and first use. A listed word is a candidate for a
-glossary row, global or local, not an error, so it always exits 0.
+targets, URLs and the glossaries themselves are not read. First come words
+explained in two or more files, which is repeated text a glossary row would
+replace: "PKCE (a login check)", "PKCE is a", "PKCE means", "PKCE stands
+for", a "**PKCE**:" or "- PKCE:" line, or "Proof Key for Code Exchange
+(PKCE)". Then words used in three or more files, by how many files. Up to 40
+are listed, each with where it is explained or first used; words used in
+fewer files are only counted. A listed word is a candidate for a glossary
+row, global or local, not an error, so it always exits 0.
 
 Live documents are every .md file except hidden and node_modules folders,
 symlinks (so a linked file is not read twice), files Git ignores when the root
@@ -638,8 +643,27 @@ def themes(root, skip=(), as_json=False):
 TECH_WORD = re.compile(r"(?<![\w/.#$@-])([A-Z][A-Z0-9]+(?=s?\b)|[A-Z][a-z]+[A-Z][A-Za-z]*)s?(?![\w/@-]|\.\w)")
 
 
+# A record number, not a term: I0000592, QUO09860 (H3, S3 and CC0 stay terms).
+RECORD_NUMBER = re.compile(r"[A-Z]{1,4}\d{3,}")
+# Text right after a word that explains it: "PKCE (a login check)", "PKCE is a", "PKCE means", "PKCE stands for".
+EXPLAINED_AFTER = re.compile(r"\s*\([^)]*\b[a-z]{3,}[^)]*\)|\*{0,2}\s+(?:is|are)\s+(?:a|an|the)\b"
+                             r"|\*{0,2}\s+(?:means|stands for)\b")
+# A definition line: "**PKCE**: …" or "- PKCE: …"; and an expansion before it: "Proof Key for Code Exchange (PKCE)".
+DEFINITION_LINE = re.compile(r"\s*(?:[-*+]\s+)?\*{0,2}$")
+EXPANSION_BEFORE = re.compile(r"[A-Za-z]{3,}[^()]*\($")
+
+
+def explains(line, match):
+    """True when the text around a TECH_WORD match explains the word."""
+    before, after = line[:match.start()], line[match.end():]
+    return bool(EXPLAINED_AFTER.match(after)
+                or (DEFINITION_LINE.fullmatch(before) and re.match(r"\*{0,2}\s*:\s", after))
+                or (EXPANSION_BEFORE.search(before) and after.startswith(")")))
+
+
 def undefined_terms(root, skip=(), shared=GLOBAL):
-    """{word: [files, in order of first use]} for technical-looking words no glossary row names."""
+    """({word: [places, in order of use]}, {word: [places where the text explains it]}) for
+    technical-looking words no glossary row names. A place is path:line."""
     root = os.path.abspath(root)
     config = settings(root, skip)
     named = set()
@@ -649,31 +673,50 @@ def undefined_terms(root, skip=(), shared=GLOBAL):
                 named.add(name.lower())
                 named.update(w.lower() for w in re.findall(r"[\w.]+", name))  # "API" from "API token"
     glossary_files = {p for p, _ in glossaries(config, shared)}
-    found = collections.defaultdict(list)
+    found, explained = collections.defaultdict(list), collections.defaultdict(list)
     for f in sorted(live_files(root, config["skip"])):
         if f in glossary_files:
             continue
         text = visible(Path(f).read_text(encoding="utf-8"), omit_inline=True)
         text = re.sub(r"<[^>]+>|\]\([^)]*\)", " ", URL.sub(" ", text))  # tags and link targets are not prose
         for number, line in enumerate(text.split("\n"), 1):
-            for word in TECH_WORD.findall(line):
-                if word.lower() not in named:
-                    found[word].append(f"{os.path.relpath(f, root)}:{number}")
-    return found
+            for match in TECH_WORD.finditer(line):
+                word = match.group(1)
+                if word.lower() not in named and not RECORD_NUMBER.fullmatch(word):
+                    place = f"{os.path.relpath(f, root)}:{number}"
+                    found[word].append(place)
+                    if explains(line, match):
+                        explained[word].append(place)
+    return found, explained
+
+
+def file_count(places):
+    return len({p.rsplit(":", 1)[0] for p in places})
 
 
 def list_terms(root, skip=(), shared=GLOBAL):
-    """Print likely-undefined technical words, most used first. Advisory: always exits 0."""
-    found = undefined_terms(root, skip, shared)
-    ranked = sorted(found.items(), key=lambda item: (-len(item[1]), item[0]))
-    for word, places in ranked[:MAX_TERMS]:
-        files = len({p.rsplit(":", 1)[0] for p in places})
-        print(f"{word} {len(places)}x in {files} files, first {places[0]}")
-    print(f"{len(found)} technical-looking words no glossary defines, {min(len(found), MAX_TERMS)} shown")
+    """Print glossary candidates, strongest first. Advisory: always exits 0."""
+    found, explained = undefined_terms(root, skip, shared)
+    twice = {w for w, places in explained.items() if file_count(places) >= 2}
+    shown = [w for w in found if w in twice or file_count(found[w]) >= MIN_TERM_FILES]
+    ranked = sorted(shown, key=lambda w: (-(file_count(explained[w]) if w in twice else 0),
+                                          -file_count(found[w]), -len(found[w]), w))
+    for word in ranked[:MAX_TERMS]:
+        places = found[word]
+        used = f"used {len(places)}x in {file_count(places)} files"
+        if word in twice:
+            where = explained[word]
+            print(f"{word} explained in {file_count(where)} files ({', '.join(where)}); {used}")
+        else:
+            print(f"{word} {used}, first {places[0]}")
+    print(f"{len(found)} technical-looking words no glossary defines: {len(twice)} explained in 2+ files, "
+          f"{len(shown) - len(twice)} more used in {MIN_TERM_FILES}+ files; {min(len(shown), MAX_TERMS)} shown, "
+          f"{len(found) - len(shown)} used in fewer files not shown")
     return 0
 
 
 MAX_TERMS = 40
+MIN_TERM_FILES = 3
 
 
 def vocabulary_entry(name):
