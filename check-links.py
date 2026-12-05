@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Check a repository's Markdown for broken interlinking and repeated text.
 
-Run from anywhere: python3 -I check-links.py [--themes | --show PATH#ID] [--skip NAME]... [repository root]
+Run from anywhere: python3 -I check-links.py [--themes [--json] | --terms | --show PATH#ID] [--skip NAME]... [repository root]
 The root defaults to the current folder. Exit 1 with one line per finding, 0
 when clean. Reads only.
 
@@ -13,7 +13,17 @@ the idea already has a home, link there instead. Pairs the settings below
 accept (generated or similar_ok) are hidden and counted, and the rest are
 listed up to 25, so known pairs never crowd out ones still to review. A listed
 pair is a reason to read both places, not proof of a duplicate. It is a reading
-aid, not a pass or fail, so it always exits 0.
+aid, not a pass or fail, so it always exits 0. With --json it prints the same
+pairs as one JSON object for another tool to read: counts, and every pair to
+review (uncapped) with its score, both files and lines, and the shared words.
+
+--terms lists, instead of the checks, the technical-looking words in live
+documents that no glossary row names: acronyms such as API (a plural s is
+ignored) and words with a capital inside, such as GitHub. A word inside a row's
+term counts as named, so "API token" names API. Inline code, fenced code, link
+targets, URLs and the glossaries themselves are not read. Most-used first, up
+to 40, each with its count and first use. A listed word is a candidate for a
+glossary row, global or local, not an error, so it always exits 0.
 
 Live documents are every .md file except hidden and node_modules folders,
 symlinks (so a linked file is not read twice), files Git ignores when the root
@@ -599,13 +609,21 @@ def accepted(fa, fb, root, config):
     return (a in config["generated"] and b in config["generated"]) or frozenset((a, b)) in config["similar_ok"]
 
 
-def themes(root, skip=()):
+def themes(root, skip=(), as_json=False):
     root = os.path.abspath(root)
     config = settings(root, skip)
     files = sorted(live_files(root, config["skip"]))
     # Hidden files still count in the word weights, so hiding a pair never changes another pair's score.
     units, pairs = similar(files, MIN_SCORE)
     review = [p for p in pairs if not accepted(p[1][0], p[2][0], root, config)]
+    if as_json:  # every pair to review, uncapped: the cap only keeps a printed list readable
+        print(json.dumps({
+            "paragraphs": len(units), "files": len(files), "min_score": MIN_SCORE, "pairs_found": len(pairs),
+            "hidden": len(pairs) - len(review),
+            "pairs": [{"score": round(score, 4), "a": {"file": os.path.relpath(fa, root), "line": la},
+                       "b": {"file": os.path.relpath(fb, root), "line": lb}, "shared": shared}
+                      for score, (fa, la, _), (fb, lb, _), shared in review]}, indent=2))
+        return 0
     for score, (fa, la, _), (fb, lb, _), shared in review[:MAX_PAIRS]:
         print(f"{score:.2f} {os.path.relpath(fa, root)}:{la} ~ {os.path.relpath(fb, root)}:{lb}"
               f"  [{', '.join(shared)}]")
@@ -613,6 +631,49 @@ def themes(root, skip=()):
           f"{len(pairs) - len(review)} hidden by {CONFIG}, {len(review)} to review, "
           f"{min(len(review), MAX_PAIRS)} shown")
     return 0
+
+
+# An acronym (API, CI, MCP, OAuth2 is not one) with an optional plural s, or a word with a capital after a
+# lowercase letter (GitHub, KairOS). Not inside a path, a flag or an identifier.
+TECH_WORD = re.compile(r"(?<![\w/.#$@-])([A-Z][A-Z0-9]+(?=s?\b)|[A-Z][a-z]+[A-Z][A-Za-z]*)s?(?![\w/@-]|\.\w)")
+
+
+def undefined_terms(root, skip=(), shared=GLOBAL):
+    """{word: [files, in order of first use]} for technical-looking words no glossary row names."""
+    root = os.path.abspath(root)
+    config = settings(root, skip)
+    named = set()
+    for _, rows in glossaries(config, shared):
+        for _, names, _, _, _ in rows:
+            for name in names:
+                named.add(name.lower())
+                named.update(w.lower() for w in re.findall(r"[\w.]+", name))  # "API" from "API token"
+    glossary_files = {p for p, _ in glossaries(config, shared)}
+    found = collections.defaultdict(list)
+    for f in sorted(live_files(root, config["skip"])):
+        if f in glossary_files:
+            continue
+        text = visible(Path(f).read_text(encoding="utf-8"), omit_inline=True)
+        text = re.sub(r"<[^>]+>|\]\([^)]*\)", " ", URL.sub(" ", text))  # tags and link targets are not prose
+        for number, line in enumerate(text.split("\n"), 1):
+            for word in TECH_WORD.findall(line):
+                if word.lower() not in named:
+                    found[word].append(f"{os.path.relpath(f, root)}:{number}")
+    return found
+
+
+def list_terms(root, skip=(), shared=GLOBAL):
+    """Print likely-undefined technical words, most used first. Advisory: always exits 0."""
+    found = undefined_terms(root, skip, shared)
+    ranked = sorted(found.items(), key=lambda item: (-len(item[1]), item[0]))
+    for word, places in ranked[:MAX_TERMS]:
+        files = len({p.rsplit(":", 1)[0] for p in places})
+        print(f"{word} {len(places)}x in {files} files, first {places[0]}")
+    print(f"{len(found)} technical-looking words no glossary defines, {min(len(found), MAX_TERMS)} shown")
+    return 0
+
+
+MAX_TERMS = 40
 
 
 def vocabulary_entry(name):
@@ -767,6 +828,8 @@ def main(root, skip=(), shared=GLOBAL):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--themes", action="store_true")
+    parser.add_argument("--json", action="store_true")
+    parser.add_argument("--terms", action="store_true")
     parser.add_argument("--define", metavar="TERM")
     parser.add_argument("--vale", metavar="DIR")
     parser.add_argument("--show", metavar="PATH#ID")
@@ -779,4 +842,10 @@ if __name__ == "__main__":
         sys.exit(define(options.root, options.define, options.skip))
     if options.vale:
         sys.exit(vale(options.root, options.vale, options.skip))
-    sys.exit((themes if options.themes else main)(options.root, options.skip))
+    if options.json and not options.themes:
+        parser.error("--json works only with --themes")
+    if options.terms:
+        sys.exit(list_terms(options.root, options.skip))
+    if options.themes:
+        sys.exit(themes(options.root, options.skip, options.json))
+    sys.exit(main(options.root, options.skip))

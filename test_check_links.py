@@ -2,6 +2,7 @@
 import contextlib
 import importlib.util
 import io
+import json
 import os
 from pathlib import Path
 import shutil
@@ -291,6 +292,49 @@ class CheckLinksTests(unittest.TestCase):
             self.assertEqual(len(lines), 2)
             self.assertIn("guide.md:1", lines[0])
             self.assertTrue(lines[-1].endswith("2 to review, 1 shown"))
+
+    def test_themes_json_lists_every_pair_to_review_without_the_cap(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            self.themes_repo(root)
+            shown = checker.MAX_PAIRS
+            checker.MAX_PAIRS = 1
+            output = io.StringIO()
+            try:
+                with contextlib.redirect_stdout(output):
+                    status = checker.themes(str(root), as_json=True)
+            finally:
+                checker.MAX_PAIRS = shown
+            report = json.loads(output.getvalue())
+            self.assertEqual(status, 0)
+            self.assertEqual((report["files"], report["paragraphs"], report["pairs_found"], report["hidden"]),
+                             (5, 5, 4, 2))
+            self.assertEqual([(p["a"], p["b"]) for p in report["pairs"]], [
+                ({"file": "AGENTS.md", "line": 1}, {"file": "guide.md", "line": 1}),
+                ({"file": "CLAUDE.md", "line": 1}, {"file": "guide.md", "line": 1})])
+            self.assertTrue(all(p["score"] >= checker.MIN_SCORE and p["shared"] for p in report["pairs"]))
+        self.assertEqual(self.run_cli("--json", str(SCRIPT.parent)).returncode, 2)  # --json needs --themes
+
+    def test_terms_lists_technical_words_no_glossary_defines(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            shared = root / "global.md"
+            shared.write_text('| <a id="credential"></a>Credential / API token | A secret. |\n')
+            write(root, "repo/glossary.md", text='| <a id="mcp"></a>MCP | Tools. |\n| <a id="x"></a>SDK2 | Kit. |\n')
+            write(root, "repo/README.md", text=(
+                "Call the APIs over MCP. Ship the SDKs to GitHub and the SDK to npm.\n"
+                "Not in `CODE`, [a link](docs/LINK.md), docs/PATH.md, --FLAG or https://x.io/URLPART.\n"
+                "```\nFENCED\n```\n"))
+            write(root, "repo/docs/LINK.md", text="See GitHub.\n")
+            found = checker.undefined_terms(str(root / "repo"), shared=str(shared))
+            self.assertEqual(dict(found), {"SDK": ["README.md:1", "README.md:1"],
+                                           "GitHub": ["README.md:1", "docs/LINK.md:1"]})
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output):
+                status = checker.list_terms(str(root / "repo"), shared=str(shared))
+            self.assertEqual((status, output.getvalue()), (0,
+                "GitHub 2x in 2 files, first README.md:1\nSDK 2x in 1 files, first README.md:1\n"
+                "2 technical-looking words no glossary defines, 2 shown\n"))
 
     def test_themes_scores_do_not_change_when_pairs_are_hidden(self):
         with tempfile.TemporaryDirectory() as folder:
