@@ -344,17 +344,29 @@ class CheckLinksTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             shared = root / "global.md"
-            shared.write_text('| <a id="llm"></a>LLM | A model. |\n| <a id="r"></a>Rollback | Undo. |\n')
+            shared.write_text('| <a id="llm"></a>LLM | A model. |\n'
+                              '| <a id="r"></a>Rollback | Undo. <!-- reject: trial run --> |\n')
             write(root, "repo/glossary.md", text=(
-                '| <a id="k"></a>KairOS / .gitignore | An app. <!-- reject: Kairos app, kairos-app --> |\n'))
+                '| <a id="k"></a>KairOS / .gitignore | An app. <!-- reject: Kairos app, kairos-app --> |\n'
+                '| <a id="p"></a>Preview / dry-run | A safe run. <!-- reject: dry run, dry runs, trial run, dry.run --> |\n'
+                '| <a id="t"></a>API token / dueAt / 0. Now | Fields. |\n'))
             with contextlib.redirect_stdout(io.StringIO()):
                 checker.vale(str(root / "repo"), ".vale/styles", shared=str(shared))
             styles = root / "repo" / ".vale" / "styles"
             self.assertEqual((styles / "config/vocabularies/Global/accept.txt").read_text(), "(?i)LLM\n(?i)Rollback\n")
-            self.assertEqual((styles / "config/vocabularies/Project/accept.txt").read_text(), "(?i)KairOS\n(?i)\\.gitignore\n")
+            # Only a one-word term with an inner capital and a lowercase letter keeps its exact case: not a
+            # phrase, a first capital (table layout) or all capitals (PATH is also a word).
+            self.assertEqual((styles / "config/vocabularies/Project/accept.txt").read_text(),
+                             "(?i)0\\. Now\n(?i)API token\n(?i)Preview\n(?i)\\.gitignore\n(?i)dry\\-run\nKairOS\ndueAt\n")
             rule = (styles / "Glossary/Substitutions.yml").read_text()
             self.assertIn("vocab: false\n", rule)
-            self.assertIn('  "kairos app": "KairOS"\n  "kairos-app": "KairOS"\n', rule)
+            # A respelling of one synonym (or of its plural) suggests that synonym (or its plural), other wording
+            # the row's first term, lowercased when the rejected wording is; keys are escaped, since Vale reads
+            # them as patterns; and the local glossary's suggestion wins over the global one's. A term of more
+            # than one word is also rejected as one word, unless it holds other punctuation (0. Now).
+            self.assertIn('  "apitoken": "API token"\n  "dry run": "dry-run"\n  "dry runs": "dry-runs"\n'
+                          '  "dry\\\\.run": "preview"\n  "dryrun": "dry-run"\n  "kairos app": "KairOS"\n'
+                          '  "kairos\\\\-app": "KairOS"\n  "trial run": "preview"\n', rule)
             output = io.StringIO()
             with contextlib.redirect_stdout(output):
                 checker.define(str(root / "repo"), "kairos", shared=str(shared))
