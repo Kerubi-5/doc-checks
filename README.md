@@ -81,7 +81,9 @@ python3 -I ~/Code/doc-checks/check-links.py --define rollback
 ```
 
 To find words that need a row, `--terms` lists technical-looking words, such
-as acronyms, that no glossary defines yet. It never fails a check.
+as acronyms, that no glossary defines yet. Words explained again in two or
+more files come first: one glossary row replaces those repeats. It never fails
+a check.
 
 ## Develop <a id="develop"></a>
 

@@ -326,15 +326,48 @@ class CheckLinksTests(unittest.TestCase):
                 "Not in `CODE`, [a link](docs/LINK.md), docs/PATH.md, --FLAG or https://x.io/URLPART.\n"
                 "```\nFENCED\n```\n"))
             write(root, "repo/docs/LINK.md", text="See GitHub.\n")
-            found = checker.undefined_terms(str(root / "repo"), shared=str(shared))
+            write(root, "repo/docs/third.md", text="GitHub again.\n")
+            found, explained = checker.undefined_terms(str(root / "repo"), shared=str(shared))
             self.assertEqual(dict(found), {"SDK": ["README.md:1", "README.md:1"],
-                                           "GitHub": ["README.md:1", "docs/LINK.md:1"]})
+                                           "GitHub": ["README.md:1", "docs/LINK.md:1", "docs/third.md:1"]})
+            self.assertEqual(dict(explained), {})
             output = io.StringIO()
             with contextlib.redirect_stdout(output):
                 status = checker.list_terms(str(root / "repo"), shared=str(shared))
             self.assertEqual((status, output.getvalue()), (0,
-                "GitHub 2x in 2 files, first README.md:1\nSDK 2x in 1 files, first README.md:1\n"
-                "2 technical-looking words no glossary defines, 2 shown\n"))
+                "GitHub used 3x in 3 files, first README.md:1\n"
+                "2 technical-looking words no glossary defines: 0 explained in 2+ files, 1 more used in 3+ files; "
+                "1 shown, 1 used in fewer files not shown\n"))
+
+    def test_terms_puts_words_explained_in_two_files_first(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            shared = root / "global.md"
+            shared.write_text("")
+            write(root, "repo/a.md", text="The CLI signs in with PKCE (a login safety check).\n"
+                                          "UTC here.\n")
+            write(root, "repo/b.md", text="**PKCE**: the check the CLI uses.\n\nUTC there.\n")
+            write(root, "repo/c.md", text="Proof Key for Code Exchange (PKCE) again. UTC too.\n"
+                                          "PKCE (RFC 7636) is not an explanation, nor is PKCE alone.\n")
+            write(root, "repo/d.md", text="GoTrue is a login service.\n")  # explained once: hidden
+            for name in ("e", "f", "g"):  # explained once: ranks by files used, so after UTC
+                write(root, f"repo/{name}.md", text="ZZZ (a later word) and ZZZ.\n" if name == "e" else "ZZZ.\n")
+            write(root, "repo/h.md", text="UTC once more.\n")
+            for name in ("i", "j", "k"):  # record numbers are not terms
+                write(root, f"repo/{name}.md", text="Job I0000592 and quote QUO09860.\n")
+            found, explained = checker.undefined_terms(str(root / "repo"), shared=str(shared))
+            self.assertEqual(dict(explained), {"PKCE": ["a.md:1", "b.md:1", "c.md:1"], "GoTrue": ["d.md:1"],
+                                              "ZZZ": ["e.md:1"]})
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output):
+                checker.list_terms(str(root / "repo"), shared=str(shared))
+            self.assertEqual(output.getvalue().splitlines(), [
+                "PKCE explained in 3 files (a.md:1, b.md:1, c.md:1); used 5x in 3 files",
+                "UTC used 4x in 4 files, first a.md:2",
+                "ZZZ used 4x in 3 files, first e.md:1",
+                "6 technical-looking words no glossary defines: 1 explained in 2+ files, "
+                "2 more used in 3+ files; 3 shown, 3 used in fewer files not shown",  # CLI, RFC, GoTrue
+            ])
 
     def test_themes_scores_do_not_change_when_pairs_are_hidden(self):
         with tempfile.TemporaryDirectory() as folder:
