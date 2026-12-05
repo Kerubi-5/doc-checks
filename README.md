@@ -80,6 +80,9 @@ reads another repository:
 python3 -I ~/Code/doc-checks/check-links.py --define rollback
 ```
 
+To find words that need a row, `--terms` lists technical-looking words, such
+as acronyms, that no glossary defines yet. It never fails a check.
+
 ## Develop <a id="develop"></a>
 
 ```bash

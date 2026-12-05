@@ -17,7 +17,10 @@ term of more than one word written as one word (`--vale` in
 
 | Term | Meaning |
 | --- | --- |
+| <a id="ai"></a>AI | Artificial intelligence: software that writes or answers in plain language, such as a chat assistant. |
 | <a id="llm"></a>LLM | Large language model: the AI engine behind a chat assistant. |
+| <a id="agent"></a>Agent | An AI assistant that takes actions with tools, such as reading files or running commands, instead of only answering in chat. |
+| <a id="prompt"></a>Prompt | The text given to an AI to tell it what to do. |
 | <a id="session"></a>Session / chat | One conversation with an AI assistant, which remembers only what was said in it. |
 | <a id="context"></a>Context window / token / compaction | How much text the AI can keep in view at once. A token is the unit it counts in, about three quarters of a word. Compaction is summarizing earlier text to make room. |
 | <a id="subagent"></a>Subagent | A helper AI started for one job, with its own separate conversation, that reports back when done. <!-- reject: sub-agent, sub-agents, sub agent, sub agents --> |
@@ -44,6 +47,15 @@ term of more than one word written as one word (`--vale` in
 | <a id="idempotent"></a>Idempotent | Safe to run again: repeating it adds no extra effect. |
 | <a id="preview"></a>Preview / dry-run | A run that shows what it would do and changes nothing. <!-- reject: dryrun, dryruns --> |
 | <a id="credential"></a>Credential / API token | A secret, such as a password or key, that grants access to a system. |
+| <a id="ui"></a>UI | User interface: the screens, buttons and text a person uses to work a program. |
+| <a id="url"></a>URL / HTTP / HTTPS | A URL is a web address. HTTP is how a browser or program asks a server for it; HTTPS is the encrypted form. |
+| <a id="database"></a>Database / DB / SQL | A database stores a program's records so it can find and change them. SQL is the language most databases are queried in. |
+| <a id="readme"></a>README | The first file to read in a folder or repository: what it is and how to start. |
+| <a id="api"></a>API | Application programming interface: the requests one program accepts from another, and the answers it gives back. |
+| <a id="schema"></a>Schema | A description of the shape data must have: its fields, their types, and which ones are required. |
+| <a id="environment-variable"></a>Environment variable | A named setting a program reads from the system it runs on, such as PATH, instead of from a file. |
+| <a id="ci"></a>CI | Continuous integration: checks that run automatically on every change, before it is combined into main. |
+| <a id="deploy"></a>Deploy | Put a new version where its users get it, such as a live website or a running server. |
 | <a id="manifest"></a>Manifest | A file listing what a project needs, such as its dependencies. |
 | <a id="cli"></a>CLI / PATH | A CLI is a program you run by typing a command. PATH is the list of folders where the computer looks for those programs. |
 | <a id="formats"></a>JSON / TOML / YAML / frontmatter | Text formats for settings. Frontmatter is a settings block at the top of a Markdown file, between `---` lines. <!-- reject: front-matter --> |
@@ -62,5 +74,6 @@ term of more than one word written as one word (`--vale` in
 | <a id="force-push"></a>Force push | A push that overwrites history on the remote, which can erase other people's work. <!-- reject: forcepush --> |
 | <a id="pr"></a>PR / merge / auto-merge | A pull request proposes combining one branch into another. A merge combines them. Auto-merge does it once checks pass. <!-- reject: automerge, auto merge --> |
 | <a id="revert"></a>git revert | Undoes a commit by adding a new commit that reverses it, without rewriting history. |
+| <a id="github"></a>GitHub | A website that hosts Git repositories and their pull requests. |
 | <a id="gh"></a>gh | GitHub's command-line program. |
 | <a id="gitignore"></a>.gitignore | A file listing which files Git should not track. |
