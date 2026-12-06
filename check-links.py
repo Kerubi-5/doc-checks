@@ -23,9 +23,12 @@ ignored) and words with a capital inside, such as GitHub. A word inside a row's
 term counts as named, so "API token" names API. Inline code, fenced code, link
 targets, URLs and the glossaries themselves are not read. First come words
 explained in two or more files, which is repeated text a glossary row would
-replace: "PKCE (a login check)", "PKCE is a", "PKCE means", "PKCE stands
-for", a "**PKCE**:" or "- PKCE:" line, or "Proof Key for Code Exchange
-(PKCE)". Then words used in three or more files, by how many files. Up to 40
+replace: "PKCE (a login check)" (a, an or the first), "PKCE (Proof Key for
+Code Exchange)" or "Proof Key for Code Exchange (PKCE)" (the first letters
+spell it), a sentence or list item that starts "PKCE is a" or "PKCE stands
+for", or a "**PKCE**:" or "- PKCE:" line. A label in brackets, such as
+"M-Lab (CC0)", is not an explanation. Record numbers such as I0000592 are not
+terms. Then words used in three or more files, by how many files. Up to 40
 are listed, each with where it is explained or first used; words used in
 fewer files are only counted. A listed word is a candidate for a glossary
 row, global or local, not an error, so it always exits 0.
@@ -645,20 +648,35 @@ TECH_WORD = re.compile(r"(?<![\w/.#$@-])([A-Z][A-Z0-9]+(?=s?\b)|[A-Z][a-z]+[A-Z]
 
 # A record number, not a term: I0000592, QUO09860 (H3, S3 and CC0 stay terms).
 RECORD_NUMBER = re.compile(r"[A-Z]{1,4}\d{3,}")
-# Text right after a word that explains it: "PKCE (a login check)", "PKCE is a", "PKCE means", "PKCE stands for".
-EXPLAINED_AFTER = re.compile(r"\s*\([^)]*\b[a-z]{3,}[^)]*\)|\*{0,2}\s+(?:is|are)\s+(?:a|an|the)\b"
-                             r"|\*{0,2}\s+(?:means|stands for)\b")
-# A definition line: "**PKCE**: …" or "- PKCE: …"; and an expansion before it: "Proof Key for Code Exchange (PKCE)".
-DEFINITION_LINE = re.compile(r"\s*(?:[-*+]\s+)?\*{0,2}$")
-EXPANSION_BEFORE = re.compile(r"[A-Za-z]{3,}[^()]*\($")
+# Where an explanation can start: the start of a line, list item or sentence, optionally in bold.
+SUBJECT = re.compile(r"(?:^|[.!?]\s+)\s*(?:[-*+]\s+)?\*{0,2}$")
+SMALL_WORDS = {"a", "an", "and", "for", "in", "of", "on", "the", "to"}
+
+
+def spells(word, text, last=False):
+    """True when the first letters of text's words (small words skipped) spell the acronym word."""
+    letters = [c for c in word if c.isalpha()]
+    words = [w for w in re.findall(r"[A-Za-z][\w'-]*", text) if w.lower() not in SMALL_WORDS]
+    words = words[-len(letters):] if last else words[:len(letters)]
+    return (len(letters) >= 2 and word.isupper() and len(words) == len(letters)
+            and all(w[0].upper() == c for w, c in zip(words, letters)))
 
 
 def explains(line, match):
-    """True when the text around a TECH_WORD match explains the word."""
-    before, after = line[:match.start()], line[match.end():]
-    return bool(EXPLAINED_AFTER.match(after)
-                or (DEFINITION_LINE.fullmatch(before) and re.match(r"\*{0,2}\s*:\s", after))
-                or (EXPANSION_BEFORE.search(before) and after.startswith(")")))
+    """True when the text around a TECH_WORD match explains the word: "PKCE (a login check)",
+    "PKCE (Proof Key for Code Exchange)", "Proof Key for Code Exchange (PKCE)", a sentence that
+    starts "PKCE is a" or "PKCE stands for", or a "**PKCE**:" or "- PKCE:" line."""
+    word, before, after = match.group(1), line[:match.start()], line[match.end():]
+    inner = re.match(r"\s*\(([^)]*)\)", after)
+    if inner and (re.match(r"(?:a|an|the)\s", inner.group(1)) or spells(word, inner.group(1))):
+        return True
+    opener = re.search(r"([^()]*)\($", before)
+    if opener and after.startswith(")") and spells(word, opener.group(1), last=True):
+        return True
+    if not SUBJECT.search(before):
+        return False
+    return bool(re.match(r"\*{0,2}\s+(?:(?:is|are)\s+(?:a|an|the)\b|stands for\b)", after)
+                or (re.fullmatch(r"\s*(?:[-*+]\s+)?\*{0,2}", before) and re.match(r"\*{0,2}\s*:\s", after)))
 
 
 def undefined_terms(root, skip=(), shared=GLOBAL):

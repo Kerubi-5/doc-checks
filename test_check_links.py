@@ -349,7 +349,10 @@ class CheckLinksTests(unittest.TestCase):
             write(root, "repo/b.md", text="**PKCE**: the check the CLI uses.\n\nUTC there.\n")
             write(root, "repo/c.md", text="Proof Key for Code Exchange (PKCE) again. UTC too.\n"
                                           "PKCE (RFC 7636) is not an explanation, nor is PKCE alone.\n")
-            write(root, "repo/d.md", text="GoTrue is a login service.\n")  # explained once: hidden
+            write(root, "repo/d.md", text="GoTrue is a login service.\n"  # explained once: hidden
+                  # Not explanations: a label, a note, a time zone, a word mid-sentence, a non-matching expansion.
+                  "Supabase (PostGIS), M-Lab (CC0), OSRM (foot profile; no transit), 2026-10-03 (PHT).\n"
+                  "A blank value in JobLogic is a gap. Some Other Thing (PKCE).\n")
             for name in ("e", "f", "g"):  # explained once: ranks by files used, so after UTC
                 write(root, f"repo/{name}.md", text="ZZZ (a later word) and ZZZ.\n" if name == "e" else "ZZZ.\n")
             write(root, "repo/h.md", text="UTC once more.\n")
@@ -362,11 +365,11 @@ class CheckLinksTests(unittest.TestCase):
             with contextlib.redirect_stdout(output):
                 checker.list_terms(str(root / "repo"), shared=str(shared))
             self.assertEqual(output.getvalue().splitlines(), [
-                "PKCE explained in 3 files (a.md:1, b.md:1, c.md:1); used 5x in 3 files",
+                "PKCE explained in 3 files (a.md:1, b.md:1, c.md:1); used 6x in 4 files",
                 "UTC used 4x in 4 files, first a.md:2",
                 "ZZZ used 4x in 3 files, first e.md:1",
-                "6 technical-looking words no glossary defines: 1 explained in 2+ files, "
-                "2 more used in 3+ files; 3 shown, 3 used in fewer files not shown",  # CLI, RFC, GoTrue
+                "11 technical-looking words no glossary defines: 1 explained in 2+ files, "
+                "2 more used in 3+ files; 3 shown, 8 used in fewer files not shown",
             ])
 
     def test_themes_scores_do_not_change_when_pairs_are_hidden(self):
